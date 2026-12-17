@@ -31,14 +31,10 @@ query RunInput {
         ... on ProductVariant {
           product {
             isFreeFixing: hasAnyTag(tags: ["Asphalt Fixing", "Dynabolt Fixing"])
-            isExclusionProduct: hasAnyTag(tags: ["b2b-exclusion"])
             tieredDiscounts: metafield(namespace: "custom", key: "tiered_discounts_qty") {
               value
             }
             b2bCategory: metafield(namespace: "custom", key: "b2b_category") {
-              value
-            }
-            b2bMoq: metafield(namespace: "custom", key: "b2b_moq") {
               value
             }
           }

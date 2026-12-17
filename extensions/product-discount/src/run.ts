@@ -167,43 +167,56 @@ export function run(input: RunInput): FunctionRunResult {
         continue;
       }
 
-      // Exclusion products pay D2C retail — no B2B tier discount applied.
-      // The exclusive catalog writes their retail price so the catalog price
-      // matches D2C; this guard prevents the Trade Function from discounting further.
-      if (merchandise.product.isExclusionProduct) continue;
+      // B2B signals are encoded in tieredDiscounts (custom.tiered_discounts_qty)
+      // using b2b_ prefixes so the retail discount parser safely ignores them.
+      const tieredValue = merchandise.product.tieredDiscounts?.value ?? "";
 
-      // MOQ pricing: exclusive catalog has the base qty price; apply additional
-      // discount for higher qty breaks stored in custom.b2b_moq metafield.
-      // Format: [{ min_qty: 50, discount_pct: 70 }, ...]
-      const b2bMoqValue = merchandise.product.b2bMoq?.value;
-      if (b2bMoqValue) {
-        try {
-          const moqBreaks: Array<{ min_qty: number; discount_pct: number }> = JSON.parse(b2bMoqValue);
-          const matchingBreak = moqBreaks
-            .filter(r => quantity >= r.min_qty)
-            .sort((a, b) => b.min_qty - a.min_qty)[0];
+      // b2b_excl|true → exclusion product: pay D2C retail, no tier discount.
+      if (tieredValue.split(",").some(s => s.trim() === "b2b_excl|true")) continue;
 
-          if (matchingBreak) {
-            const currentPrice = parseFloat(currentPriceStr ?? "0");
-            const compareAt = compareAtStr ? parseFloat(compareAtStr) : null;
-            const retail = compareAt !== null && Number.isFinite(compareAt) ? compareAt : currentPrice;
+      // b2b_moq|{min_qty}|{discount_pct}% → quantity-break pricing.
+      // Catalog holds the base-qty price; this applies additional discount for
+      // higher thresholds (e.g. b2b_moq|50|70% = 70% off retail at 50+ units).
+      const moqBreaks = tieredValue.split(",")
+        .map(s => s.trim())
+        .filter(s => s.startsWith("b2b_moq|"))
+        .map(s => {
+          const parts = s.split("|");
+          if (parts.length !== 3) return null;
+          const minQty = parseInt(parts[1], 10);
+          const discountPct = parseFloat(parts[2].replace("%", ""));
+          return Number.isFinite(minQty) && Number.isFinite(discountPct)
+            ? { minQty, discountPct }
+            : null;
+        })
+        .filter((r): r is { minQty: number; discountPct: number } => r !== null);
 
-            if (Number.isFinite(currentPrice) && currentPrice > 0 && retail > 0) {
-              const targetPrice = retail * (1 - matchingBreak.discount_pct / 100);
-              if (targetPrice < currentPrice) {
-                const discountPct = ((currentPrice - targetPrice) / currentPrice) * 100;
-                discounts.push({
-                  message: " ",
-                  targets: [{ cartLine: { id: lineId } } as Target],
-                  value: { percentage: { value: discountPct.toFixed(2) } },
-                });
-              }
+      if (moqBreaks.length > 0) {
+        const matchingBreak = moqBreaks
+          .filter(r => quantity >= r.minQty)
+          .sort((a, b) => b.minQty - a.minQty)[0];
+
+        if (matchingBreak) {
+          const currentPriceStr = line.cost?.amountPerQuantity?.amount;
+          const compareAtStr = line.cost?.compareAtAmountPerQuantity?.amount;
+          const currentPrice = parseFloat(currentPriceStr ?? "0");
+          const compareAt = compareAtStr ? parseFloat(compareAtStr) : null;
+          const retail = compareAt !== null && Number.isFinite(compareAt) ? compareAt : currentPrice;
+
+          if (Number.isFinite(currentPrice) && currentPrice > 0 && retail > 0) {
+            const targetPrice = retail * (1 - matchingBreak.discountPct / 100);
+            if (targetPrice < currentPrice) {
+              const discountPct = ((currentPrice - targetPrice) / currentPrice) * 100;
+              discounts.push({
+                message: " ",
+                targets: [{ cartLine: { id: lineId } } as Target],
+                value: { percentage: { value: discountPct.toFixed(2) } },
+              });
             }
-            continue;
           }
-        } catch {
-          // malformed metafield — fall through to tier pricing
+          continue;
         }
+        // No MOQ break matched for this quantity — fall through to tier pricing.
       }
 
       // Trade/Wholesale tier pricing: enforce min(tier_off_compare_at, current_price).
