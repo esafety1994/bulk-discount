@@ -172,6 +172,40 @@ export function run(input: RunInput): FunctionRunResult {
       // matches D2C; this guard prevents the Trade Function from discounting further.
       if (merchandise.product.isExclusionProduct) continue;
 
+      // MOQ pricing: exclusive catalog has the base qty price; apply additional
+      // discount for higher qty breaks stored in custom.b2b_moq metafield.
+      // Format: [{ min_qty: 50, discount_pct: 70 }, ...]
+      const b2bMoqValue = merchandise.product.b2bMoq?.value;
+      if (b2bMoqValue) {
+        try {
+          const moqBreaks: Array<{ min_qty: number; discount_pct: number }> = JSON.parse(b2bMoqValue);
+          const matchingBreak = moqBreaks
+            .filter(r => quantity >= r.min_qty)
+            .sort((a, b) => b.min_qty - a.min_qty)[0];
+
+          if (matchingBreak) {
+            const currentPrice = parseFloat(currentPriceStr ?? "0");
+            const compareAt = compareAtStr ? parseFloat(compareAtStr) : null;
+            const retail = compareAt !== null && Number.isFinite(compareAt) ? compareAt : currentPrice;
+
+            if (Number.isFinite(currentPrice) && currentPrice > 0 && retail > 0) {
+              const targetPrice = retail * (1 - matchingBreak.discount_pct / 100);
+              if (targetPrice < currentPrice) {
+                const discountPct = ((currentPrice - targetPrice) / currentPrice) * 100;
+                discounts.push({
+                  message: " ",
+                  targets: [{ cartLine: { id: lineId } } as Target],
+                  value: { percentage: { value: discountPct.toFixed(2) } },
+                });
+              }
+            }
+            continue;
+          }
+        } catch {
+          // malformed metafield — fall through to tier pricing
+        }
+      }
+
       // Trade/Wholesale tier pricing: enforce min(tier_off_compare_at, current_price).
       //
       // Data sources:

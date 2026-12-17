@@ -38,6 +38,9 @@ query RunInput {
             b2bCategory: metafield(namespace: "custom", key: "b2b_category") {
               value
             }
+            b2bMoq: metafield(namespace: "custom", key: "b2b_moq") {
+              value
+            }
           }
         }
       }
