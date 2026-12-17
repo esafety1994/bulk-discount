@@ -167,6 +167,11 @@ export function run(input: RunInput): FunctionRunResult {
         continue;
       }
 
+      // Exclusion products pay D2C retail — no B2B tier discount applied.
+      // The exclusive catalog writes their retail price so the catalog price
+      // matches D2C; this guard prevents the Trade Function from discounting further.
+      if (merchandise.product.isExclusionProduct) continue;
+
       // Trade/Wholesale tier pricing: enforce min(tier_off_compare_at, current_price).
       //
       // Data sources:
